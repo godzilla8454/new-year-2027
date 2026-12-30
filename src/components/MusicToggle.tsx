@@ -1,82 +1,109 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+
+/** YouTube video used as the background music track. */
+export const MUSIC_VIDEO_ID = 'WdoLawmTXnc'
 
 /**
- * Generative background music via WebAudio (no external audio asset needed).
- * Soft evolving pad: two detuned oscillators + gentle bell arpeggio, very low volume.
- * Starts only after a user gesture (browser autoplay policy compliant).
+ * Background music via the official YouTube IFrame API (hidden 1x1 player).
+ * Playing a YouTube track this way keeps playback reliable and ToS-compliant
+ * (extracting/downloading the audio stream is not permitted, so we stream it
+ * through YouTube's own embedded player instead).
+ * Autoplay policies block sound until the first user interaction, so playback
+ * starts from the music button (or after the user's first tap if autoStart).
  */
 export function useCelebrationMusic() {
-  const ctxRef = useRef<AudioContext | null>(null)
-  const masterRef = useRef<GainNode | null>(null)
-  const timerRef = useRef<number | null>(null)
+  const playerRef = useRef<unknown>(null)
+  const readyRef = useRef(false)
+  const wantsPlayRef = useRef(false)
   const [playing, setPlaying] = useState(false)
 
-  const stop = () => {
-    if (timerRef.current) {
-      window.clearInterval(timerRef.current)
-      timerRef.current = null
+  // Load the IFrame API and create the hidden player once.
+  useEffect(() => {
+    const w = window as unknown as {
+      YT?: { Player: { new (el: HTMLElement | string, opts: Record<string, unknown>): unknown }; PlayerState?: Record<string, number> }
+      onYouTubeIframeAPIReady?: () => void
     }
-    masterRef.current?.gain.setTargetAtTime(0, ctxRef.current?.currentTime ?? 0, 0.3)
-    setPlaying(false)
-  }
 
-  const start = () => {
-    if (!ctxRef.current) {
-      const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-      if (!AC) return
-      const ctx = new AC()
-      const master = ctx.createGain()
-      master.gain.value = 0
-      master.connect(ctx.destination)
+    const create = () => {
+      const mount = document.createElement('div')
+      mount.id = 'yt-music-mount'
+      mount.style.cssText = 'position:fixed;width:1px;height:1px;left:-9999px;top:0;opacity:0;pointer-events:none'
+      document.body.appendChild(mount)
 
-      // Warm pad
-      const padGain = ctx.createGain()
-      padGain.gain.value = 0.05
-      const filter = ctx.createBiquadFilter()
-      filter.type = 'lowpass'
-      filter.frequency.value = 900
-      padGain.connect(filter).connect(master)
-      for (const freq of [110, 164.81, 220]) {
-        const osc = ctx.createOscillator()
-        osc.type = 'sine'
-        osc.frequency.value = freq
-        osc.detune.value = Math.random() * 8 - 4
-        osc.connect(padGain)
-        osc.start()
+      playerRef.current = w.YT && new w.YT.Player(mount, {
+        videoId: MUSIC_VIDEO_ID,
+        playerVars: {
+          autoplay: 0,
+          controls: 0,
+          disablekb: 1,
+          loop: 1,
+          playlist: MUSIC_VIDEO_ID, // required for looping a single video
+          modestbranding: 1,
+          playsinline: 1,
+        },
+        events: {
+          onReady: () => {
+            readyRef.current = true
+            if (wantsPlayRef.current) playRef.current?.()
+          },
+          onStateChange: (e: { data: number }) => {
+            // 1 = PLAYING, 2 = PAUSED/other
+            setPlaying(e.data === (w.YT?.PlayerState?.PLAYING ?? 1))
+          },
+        },
+      })
+    }
+
+    if (w.YT?.Player) {
+      create()
+    } else {
+      const prev = w.onYouTubeIframeAPIReady
+      w.onYouTubeIframeAPIReady = () => {
+        prev?.()
+        create()
       }
-
-      // Gentle bell arpeggio (pentatonic)
-      const notes = [523.25, 587.33, 659.25, 783.99, 880]
-      let step = 0
-      timerRef.current = window.setInterval(() => {
-        const now = ctx.currentTime
-        const osc = ctx.createOscillator()
-        const g = ctx.createGain()
-        osc.type = 'sine'
-        osc.frequency.value = notes[step % notes.length]
-        step += Math.random() < 0.3 ? 2 : 1
-        g.gain.setValueAtTime(0.0001, now)
-        g.gain.exponentialRampToValueAtTime(0.035, now + 0.02)
-        g.gain.exponentialRampToValueAtTime(0.0001, now + 1.8)
-        osc.connect(g).connect(master)
-        osc.start(now)
-        osc.stop(now + 2)
-      }, 900)
-
-      ctxRef.current = ctx
-      masterRef.current = master
+      const tag = document.createElement('script')
+      tag.src = 'https://www.youtube.com/iframe_api'
+      document.head.appendChild(tag)
     }
-    void ctxRef.current.resume()
-    masterRef.current?.gain.setTargetAtTime(0.6, ctxRef.current.currentTime, 0.5)
-    setPlaying(true)
+
+    return () => {
+      const p = playerRef.current as { destroy?: () => void } | null
+      p?.destroy?.()
+      document.getElementById('yt-music-mount')?.remove()
+    }
+  }, [])
+
+  const playRef = useRef<(() => void) | null>(null)
+  playRef.current = () => {
+    const p = playerRef.current as { playVideo?: () => void; unMute?: () => void; setVolume?: (v: number) => void } | null
+    if (!p) return
+    p.unMute?.()
+    p.setVolume?.(55)
+    p.playVideo?.()
   }
 
-  const toggle = () => (playing ? stop() : start())
+  const start = useCallback(() => {
+    wantsPlayRef.current = true
+    const p = playerRef.current as { playVideo?: () => void } | null
+    if (readyRef.current && p?.playVideo) {
+      playRef.current?.()
+    }
+    // If the API is still loading, onReady fires playRef when ready.
+  }, [])
+
+  const stop = useCallback(() => {
+    wantsPlayRef.current = false
+    const p = playerRef.current as { pauseVideo?: () => void } | null
+    p?.pauseVideo?.()
+    setPlaying(false)
+  }, [])
+
+  const toggle = useCallback(() => (wantsPlayRef.current ? stop() : start()), [start, stop])
 
   useEffect(
     () => () => {
-      if (timerRef.current) window.clearInterval(timerRef.current)
-      void ctxRef.current?.close()
+      wantsPlayRef.current = false
     },
     [],
   )
