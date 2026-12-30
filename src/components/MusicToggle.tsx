@@ -8,13 +8,17 @@ export const MUSIC_VIDEO_ID = 'WdoLawmTXnc'
  * Playing a YouTube track this way keeps playback reliable and ToS-compliant
  * (extracting/downloading the audio stream is not permitted, so we stream it
  * through YouTube's own embedded player instead).
- * Autoplay policies block sound until the first user interaction, so playback
- * starts from the music button (or after the user's first tap if autoStart).
+ *
+ * DEFAULT ON: browsers block audio until the visitor's first interaction, so
+ * music starts automatically on the visitor's very first tap/keypress anywhere
+ * on the page, then loops for the whole visit. The 🔊/🔇 button can still
+ * mute/unmute at any time.
  */
 export function useCelebrationMusic() {
   const playerRef = useRef<unknown>(null)
   const readyRef = useRef(false)
-  const wantsPlayRef = useRef(false)
+  // Default ON: we want music as soon as the browser allows (first user gesture).
+  const wantsPlayRef = useRef(true)
   const [playing, setPlaying] = useState(false)
 
   // Load the IFrame API and create the hidden player once.
@@ -71,6 +75,31 @@ export function useCelebrationMusic() {
       const p = playerRef.current as { destroy?: () => void } | null
       p?.destroy?.()
       document.getElementById('yt-music-mount')?.remove()
+    }
+  }, [])
+
+  // Default ON: start music on the visitor's very first interaction anywhere
+  // on the page (tap, click, key). Browsers require one gesture before audio
+  // can play, so we hook it once and then let the player keep looping.
+  useEffect(() => {
+    if (!wantsPlayRef.current) return
+    const kick = () => {
+      window.removeEventListener('pointerdown', kick)
+      window.removeEventListener('keydown', kick)
+      window.removeEventListener('touchstart', kick)
+      const p = playerRef.current as { playVideo?: () => void } | null
+      if (readyRef.current && p?.playVideo) {
+        playRef.current?.()
+      }
+      // If the player isn't ready yet, onReady fires playRef when it is.
+    }
+    window.addEventListener('pointerdown', kick)
+    window.addEventListener('keydown', kick)
+    window.addEventListener('touchstart', kick)
+    return () => {
+      window.removeEventListener('pointerdown', kick)
+      window.removeEventListener('keydown', kick)
+      window.removeEventListener('touchstart', kick)
     }
   }, [])
 
